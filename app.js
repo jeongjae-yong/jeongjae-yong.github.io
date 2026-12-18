@@ -269,7 +269,7 @@ function renderTo(ctx, forSave) {
   ctx.putImageData(img, 0, 0);
 }
 let rq = 0;
-function render() { if (rq) return; rq = requestAnimationFrame(() => { rq = 0; if (I) renderTo(out.getContext('2d'), false); }); }
+function render() { if (rq) return; rq = requestAnimationFrame(() => { rq = 0; if (I) { renderTo(out.getContext('2d'), false); scheduleBlob(); } }); }
 
 /* ---------- layout ---------- */
 function setSize() { for (const c of [out, orig, ov, maskC]) { c.width = W; c.height = H; } }
@@ -300,17 +300,17 @@ for (const b of document.querySelectorAll('nav button')) b.onclick = () => {
   mode = b.dataset.tab;
   for (const x of document.querySelectorAll('nav button')) x.setAttribute('aria-selected', x === b);
   for (const t of ['skin', 'color', 'crop', 'erase']) $('t-' + t).hidden = t !== mode;
+  if (mode === 'crop') zoomReset();
   if (mode === 'crop' && !crop && W) setRatio(ratio);
-  layoutCmp(); drawOv();
+  zoomApply(); layoutCmp(); drawOv();
 };
 
 /* ---------- sliders ---------- */
-for (const id of ['str', 'tex', 'spot', 'bright', 'exp', 'bri', 'con', 'tmp', 'hi', 'mid', 'sh', 'brush']) {
-  $(id).addEventListener('input', () => { $(id + '-v').textContent = $(id).value; if (id !== 'brush') render(); });
+for (const id of ['str', 'tex', 'spot', 'bright', 'exp', 'bri', 'con', 'tmp', 'hi', 'mid', 'sh', 'brush', 'hsize']) {
+  $(id).addEventListener('input', () => { $(id + '-v').textContent = $(id).value; if (id !== 'brush' && id !== 'hsize') render(); });
 }
 $('area').onchange = render;
 $('body').onchange = () => { if (cache && !busy) { buildMask(); render(); } };
-$('full').onchange = () => { stage.classList.toggle('full', $('full').checked); drawOv(); };
 $('color-reset').onclick = () => { for (const id of ['exp', 'bri', 'con', 'tmp', 'hi', 'mid', 'sh']) { $(id).value = 0; $(id + '-v').textContent = 0; if (window.__fillRange) window.__fillRange($(id)); } render(); };
 $('cmp').onclick = () => { cmpOn = !cmpOn; layoutCmp(); };
 
@@ -351,7 +351,7 @@ $('crop-apply').onclick = async () => {
   pushUndo();
   const nb = new Uint8ClampedArray(w * h * 4);
   for (let j = 0; j < h; j++) nb.set(base.subarray(((y + j) * W + x) * 4, ((y + j) * W + x + w) * 4), j * w * 4);
-  base = nb; W = w; H = h; setSize(); crop = null; ratio = ratio === 'orig' ? 0 : ratio; setRatio(0); maskC.getContext('2d').clearRect(0, 0, W, H);
+  base = nb; W = w; H = h; setSize(); zoomReset(); crop = null; ratio = ratio === 'orig' ? 0 : ratio; setRatio(0); maskC.getContext('2d').clearRect(0, 0, W, H);
   await analyze(); drawOv();
 };
 
@@ -442,51 +442,171 @@ $('erase-run').onclick = async () => {
   } catch (e) { console.error(e); setBusy(false); st('지우기에 실패했어요: ' + (e.message || e)); }
 };
 
+/* ---------- zoom ---------- */
+const wrap = $('wrap');
+let zs = 1, tx = 0, ty = 0;
+function zoomApply() {
+  if (zs <= 1.001) { zs = 1; tx = 0; ty = 0; }
+  const w0 = wrap.offsetWidth, h0 = wrap.offsetHeight, mx = w0 * (zs - 1) / 2, my = h0 * (zs - 1) / 2;
+  tx = clamp(tx, -mx, mx); ty = clamp(ty, -my, my);
+  wrap.style.transform = zs === 1 ? '' : `translate(${tx}px,${ty}px) scale(${zs})`;
+  $('zlv').textContent = (Math.round(zs * 10) / 10) + 'x';
+  $('zoombar').hidden = !W || mode === 'crop';
+}
+function zoomAt(px, py, ns) {
+  ns = clamp(ns, 1, 8);
+  const r = wrap.getBoundingClientRect(), qx = (px - r.left - r.width / 2) / zs, qy = (py - r.top - r.height / 2) / zs;
+  const cx = r.left + r.width / 2 - tx, cy = r.top + r.height / 2 - ty;
+  tx = px - cx - ns * qx; ty = py - cy - ns * qy; zs = ns; zoomApply(); drawOv();
+}
+function zoomReset() { zs = 1; tx = 0; ty = 0; zoomApply(); }
+function stageMid() { const r = stage.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }
+$('zin').onclick = () => { const [x, y] = stageMid(); zoomAt(x, y, zs * 1.6); };
+$('zout').onclick = () => { const [x, y] = stageMid(); zoomAt(x, y, zs / 1.6); };
+$('zfit').onclick = () => { zoomReset(); drawOv(); };
+stage.addEventListener('wheel', e => { if (!W || mode === 'crop') return; e.preventDefault(); zoomAt(e.clientX, e.clientY, zs * Math.exp(-e.deltaY * 0.0022)); }, { passive: false });
+for (const ev of ['gesturestart', 'gesturechange']) stage.addEventListener(ev, e => e.preventDefault());
+
+/* ---------- spot heal ---------- */
+let healOn = false;
+const layers = () => [I[0], I[1], I[2], S.g[0], S.g[1], S.g[2], S.fill[0], S.fill[1], S.fill[2], S.hp[0], S.hp[1], S.hp[2], S.spot];
+function snapRegion(x0, y0, w, h) {
+  const arrs = layers().map(a => { const o = new Float32Array(w * h); for (let y = 0; y < h; y++) o.set(a.subarray((y0 + y) * W + x0, (y0 + y) * W + x0 + w), y * w); return o; });
+  const b = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) b.set(base.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + w) * 4), y * w * 4);
+  return { kind: 'region', x0, y0, w, h, arrs, b, W, H };
+}
+function restoreRegion(u) {
+  const { x0, y0, w, h } = u;
+  layers().forEach((a, k) => { for (let y = 0; y < h; y++) a.set(u.arrs[k].subarray(y * w, y * w + w), (y0 + y) * W + x0); });
+  for (let y = 0; y < h; y++) base.set(u.b.subarray(y * w * 4, (y + 1) * w * 4), ((y0 + y) * W + x0) * 4);
+}
+function heal(cx, cy, r) {
+  if (!I || !S) return false;
+  r = Math.max(2, r); cx = Math.round(cx); cy = Math.round(cy);
+  const R0 = Math.ceil(r * 1.4), stp = Math.max(1, Math.floor(r / 6)), ring = [], disk = [];
+  for (let dy = -R0; dy <= R0; dy += stp) for (let dx = -R0; dx <= R0; dx += stp) { const d = Math.hypot(dx, dy); if (d >= r * 1.05 && d <= R0) ring.push([dx, dy]); else if (d < r) disk.push([dx, dy]); }
+  const inb = (x, y) => x - R0 >= 0 && y - R0 >= 0 && x + R0 < W && y + R0 < H;
+  if (!inb(cx, cy) || !ring.length || !disk.length) return false;
+  const [R, G, B] = I;
+  const mean = (x, y) => { let a = 0, b = 0, c = 0; for (const [dx, dy] of ring) { const i = (y + dy) * W + x + dx; a += R[i]; b += G[i]; c += B[i]; } const n = ring.length; return [a / n, b / n, c / n]; };
+  const mt = mean(cx, cy);
+  let best = null, bestS = Infinity;
+  for (const f of [2.4, 3.2, 4.2]) for (let k = 0; k < 16; k++) {
+    const an = k / 16 * Math.PI * 2, sx = Math.round(cx + Math.cos(an) * r * f), sy = Math.round(cy + Math.sin(an) * r * f);
+    if (!inb(sx, sy)) continue;
+    const ms = mean(sx, sy);
+    let ssd = 0, pen = 0, sk = 0;
+    for (const [dx, dy] of ring) { const it = (cy + dy) * W + cx + dx, is = (sy + dy) * W + sx + dx; const a = R[is] - ms[0] - R[it] + mt[0], b = G[is] - ms[1] - G[it] + mt[1], c = B[is] - ms[2] - B[it] + mt[2]; ssd += a * a + b * b + c * c; }
+    let ir = 0, ig = 0, ib = 0, lv = 0;
+    for (const [dx, dy] of disk) { const is = (sy + dy) * W + sx + dx; pen += S.spot[is]; sk += 1 - mask[is]; ir += R[is]; ig += G[is]; ib += B[is]; const l = R[is] + G[is] + B[is] - ms[0] - ms[1] - ms[2]; lv += l * l; }
+    const n = disk.length, tone = (ms[0] - mt[0]) ** 2 + (ms[1] - mt[1]) ** 2 + (ms[2] - mt[2]) ** 2;
+    const flat = (ir / n - ms[0]) ** 2 + (ig / n - ms[1]) ** 2 + (ib / n - ms[2]) ** 2;
+    const score = ssd / ring.length + tone * 0.5 + flat * 3 + lv / n * 0.3 + pen / n * 0.02 + sk / n * 0.05 + f * 0.0004;
+    if (score < bestS) { bestS = score; best = [sx, sy, ms]; }
+  }
+  if (!best) return false;
+  const [sx, sy, ms] = best, d = [mt[0] - ms[0], mt[1] - ms[1], mt[2] - ms[2]];
+  pushUndo(snapRegion(cx - R0, cy - R0, R0 * 2 + 1, R0 * 2 + 1));
+  const A = layers();
+  for (let dy = -R0; dy <= R0; dy++) for (let dx = -R0; dx <= R0; dx++) {
+    const wt = 1 - sm(r * 0.75, R0, Math.hypot(dx, dy)); if (wt <= 0) continue;
+    const it = (cy + dy) * W + cx + dx, is = (sy + dy) * W + sx + dx;
+    for (let k = 0; k < 13; k++) A[k][it] += (A[k][is] + (k < 9 ? d[k % 3] : 0) - A[k][it]) * wt;
+    for (let c = 0; c < 3; c++) base[it * 4 + c] = clamp(A[c][it], 0, 1) * 255;
+  }
+  return true;
+}
+function ripple(x, y, r) { const e = document.createElement('i'); e.className = 'ripple'; e.style.cssText = `left:${x / W * 100}%;top:${y / H * 100}%;width:${2 * r / W * 100}%`; wrap.appendChild(e); setTimeout(() => e.remove(), 700); }
+$('heal').onclick = () => {
+  healOn = !healOn; $('heal').classList.toggle('on', healOn);
+  $('heal').textContent = healOn ? '🫧 콕콕 켜짐 · 잡티를 톡!' : '🫧 콕콕 잡티 지우기';
+  if (healOn && cmpOn) { cmpOn = false; layoutCmp(); }
+  if (healOn) st('두 손가락으로 확대하고 잡티를 톡 눌러 주세요');
+};
+
 /* ---------- pointer ---------- */
-let down = false;
+const ptrs = new Map(); let gest = null;
+function pinch() { const [a, b] = [...ptrs.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
 ov.addEventListener('pointerdown', e => {
   if (!W || busy) return;
+  ov.setPointerCapture(e.pointerId); e.preventDefault();
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (ptrs.size === 2 && mode !== 'crop') { const p = pinch(); gest = { t: 'pinch', d: p.d, x: p.x, y: p.y, s: zs }; drag = null; return; }
+  if (ptrs.size > 1) return;
   const p = pt(e);
-  if (mode === 'crop') { drag = cropDown(p); }
-  else if (mode === 'erase') { lastPt = p; paint(p, p); }
-  else if (cmpOn) { split = clamp(p.x / W, 0, 1); layoutCmp(); }
-  else return;
-  down = true; ov.setPointerCapture(e.pointerId); e.preventDefault();
+  if (mode === 'crop') { gest = { t: 'crop' }; drag = cropDown(p); }
+  else if (mode === 'erase') { gest = { t: 'paint' }; lastPt = p; paint(p, p); }
+  else if (cmpOn && zs === 1) { gest = { t: 'split' }; split = clamp(p.x / W, 0, 1); layoutCmp(); }
+  else gest = { t: 'tap', x0: e.clientX, y0: e.clientY, tx0: tx, ty0: ty, moved: false, p };
 });
 ov.addEventListener('pointermove', e => {
-  if (!down) return; const p = pt(e);
-  if (mode === 'crop' && drag) cropMove(p);
-  else if (mode === 'erase') { paint(lastPt, p); lastPt = p; }
-  else if (cmpOn) { split = clamp(p.x / W, 0, 1); layoutCmp(); }
+  if (!ptrs.has(e.pointerId) || !gest) return;
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (gest.t === 'pinch') { if (ptrs.size < 2) return; const p = pinch(); zoomAt(p.x, p.y, gest.s * p.d / gest.d); tx += p.x - gest.x; ty += p.y - gest.y; gest.x = p.x; gest.y = p.y; zoomApply(); return; }
+  const p = pt(e);
+  if (gest.t === 'crop') { if (drag) cropMove(p); }
+  else if (gest.t === 'paint') { paint(lastPt, p); lastPt = p; }
+  else if (gest.t === 'split') { split = clamp(p.x / W, 0, 1); layoutCmp(); }
+  else if (gest.t === 'tap') {
+    const dx = e.clientX - gest.x0, dy = e.clientY - gest.y0;
+    if (!gest.moved && Math.hypot(dx, dy) > 8) gest.moved = true;
+    if (gest.moved && zs > 1) { tx = gest.tx0 + dx; ty = gest.ty0 + dy; zoomApply(); }
+  }
 });
-const up = () => { down = false; drag = null; };
+const up = e => {
+  if (!ptrs.has(e.pointerId)) return;
+  ptrs.delete(e.pointerId);
+  if (gest && gest.t === 'tap' && !gest.moved && e.type === 'pointerup' && mode === 'skin' && healOn && !busy) {
+    const p = gest.p, r = val('hsize') / 2 * p.k;
+    if (heal(p.x, p.y, r)) { ripple(p.x, p.y, r); render(); }
+  }
+  if (!ptrs.size) { gest = null; drag = null; }
+};
 ov.addEventListener('pointerup', up); ov.addEventListener('pointercancel', up);
 
 /* ---------- undo / save / load ---------- */
-function pushUndo() { undoStack.push({ base: new Uint8ClampedArray(base), W, H }); if (undoStack.length > 6) undoStack.shift(); $('undo').disabled = false; }
+function pushUndo(entry) {
+  undoStack.push(entry || { kind: 'full', base: new Uint8ClampedArray(base), W, H });
+  let full = 0;
+  for (let i = undoStack.length - 1; i >= 0; i--) if (undoStack[i].kind === 'full' && ++full > 4) undoStack.splice(i, 1);
+  while (undoStack.length > 40) undoStack.shift();
+  $('undo').disabled = false;
+}
 $('undo').onclick = async () => {
   if (busy || !undoStack.length) return;
-  const u = undoStack.pop(); base = u.base; W = u.W; H = u.H; setSize(); crop = null; if (mode === 'crop') setRatio(0);
+  const u = undoStack.pop();
+  if (u.kind === 'region') { if (u.W === W && u.H === H && I) { restoreRegion(u); render(); } $('undo').disabled = !undoStack.length; return; }
+  base = u.base; W = u.W; H = u.H; setSize(); zoomReset(); crop = null; if (mode === 'crop') setRatio(0);
   await analyze(); drawOv();
 };
-let saveBlob = null, saveUrl = null;
-$('save').onclick = () => {
+
+/* ---------- save ---------- */
+let readyBlob = null, blobTimer = 0, blobTok = 0, saveUrl = null, toastT = 0;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function makeBlob() { return new Promise(res => { const c = document.createElement('canvas'); c.width = W; c.height = H; renderTo(c.getContext('2d'), true); c.toBlob(res, 'image/jpeg', 0.95); }); }
+function scheduleBlob() { readyBlob = null; clearTimeout(blobTimer); const tok = ++blobTok; if (!I) return; blobTimer = setTimeout(async () => { const b = await makeBlob(); if (tok === blobTok) readyBlob = b; }, 900); }
+function fileName() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `광년이_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.jpg`; }
+function toast(t) { const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('show'), 2200); }
+function sparkle() { const b = $('save'); b.classList.remove('shine'); void b.offsetWidth; b.classList.add('shine'); setTimeout(() => b.classList.remove('shine'), 1200); }
+function showSaveBox(blob) { if (saveUrl) URL.revokeObjectURL(saveUrl); saveUrl = URL.createObjectURL(blob); $('save-img').src = saveUrl; $('savebox').hidden = false; }
+$('save').onclick = async () => {
   if (!I || busy) return;
-  const c = document.createElement('canvas'); c.width = W; c.height = H; renderTo(c.getContext('2d'), true);
-  c.toBlob(b => {
-    saveBlob = b; if (saveUrl) URL.revokeObjectURL(saveUrl); saveUrl = URL.createObjectURL(b);
-    $('save-img').src = saveUrl; $('savebox').hidden = false;
-  }, 'image/jpeg', 0.95);
+  sparkle();
+  let blob = readyBlob; const name = fileName();
+  if (isIOS && navigator.canShare) {
+    if (!blob) blob = await makeBlob();
+    const file = new File([blob], name, { type: 'image/jpeg' });
+    try { if (navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); toast('완료! ✨'); return; } }
+    catch (e) { if (e.name === 'AbortError') return; }
+    showSaveBox(blob); return;
+  }
+  if (!blob) blob = await makeBlob();
+  const url = URL.createObjectURL(blob), a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  toast('사진을 저장했어요 ✨');
 };
 $('save-close').onclick = () => { $('savebox').hidden = true; };
-$('save-go').onclick = async () => {
-  if (!saveBlob) return;
-  const d = new Date(), name = `광년이_${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}${String(d.getSeconds()).padStart(2, '0')}.jpg`;
-  const file = new File([saveBlob], name, { type: 'image/jpeg' });
-  try { if (navigator.canShare && navigator.canShare({ files: [file] }) && /iPhone|iPad|Android/i.test(navigator.userAgent)) { await navigator.share({ files: [file] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
-  const a = document.createElement('a'); a.href = saveUrl; a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  $('save-hint').textContent = '저장이 안 되면 사진을 길게 누르거나 오른쪽 클릭해서 저장하세요.';
-};
 function loadFile(f) {
   if (!f || busy) return;
   const u = URL.createObjectURL(f), img = new Image();
@@ -496,7 +616,7 @@ function loadFile(f) {
     W = Math.round(img.naturalWidth * sc); H = Math.round(img.naturalHeight * sc);
     const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
     x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, W, H); base = x.getImageData(0, 0, W, H).data;
-    setSize(); undoStack.length = 0; crop = null; painted = false; I = null;
+    setSize(); zoomReset(); undoStack.length = 0; crop = null; painted = false; I = null;
     $('drop').style.display = 'none'; $('wrap').style.display = 'block';
     out.getContext('2d').drawImage(c, 0, 0);
     if (mode === 'crop') setRatio(0);
@@ -511,12 +631,18 @@ $('pick1').onclick = $('pick2').onclick = () => $('file').click();
 $('file').onchange = e => { loadFile(e.target.files[0]); e.target.value = ''; };
 stage.addEventListener('dragover', e => e.preventDefault());
 stage.addEventListener('drop', e => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
-addEventListener('resize', () => drawOv());
+addEventListener('resize', () => { zoomApply(); drawOv(); });
 
 /* ---------- start ---------- */
 window.__app = { loadFile, get state() { return { W, H, busy, mode, ep, sessReady, faces: cache && cache.faces.length, person: !!(cache && cache.person) }; }, mask: () => mask, setCrop: c => { crop = c; } };
 if (typeof FaceMesh === 'undefined') st('얼굴 인식을 못 불러왔어요. 피부색 기준으로만 보정돼요');
 else { st('얼굴 인식 준비 중이에요…'); getSS().then(() => { if (!I) st('준비 완료! 사진을 골라 주세요'); }).catch(e => { console.warn(e); if (!I) st('일부 인식 기능을 못 불러왔어요. 피부색 기준으로 보정돼요'); }); }
-try { if ('serviceWorker' in navigator && location.protocol === 'https:' && !location.hostname.endsWith('claudeusercontent.com')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+try {
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !location.hostname.endsWith('claudeusercontent.com')) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!had) return; if (!I) location.reload(); else toast('새 버전이 준비됐어요. 다음에 열면 바뀌어요'); });
+  }
+} catch (e) {}
 layoutCmp();
 }

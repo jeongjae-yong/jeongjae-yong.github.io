@@ -58,7 +58,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;max-width:1
 #stage.full #out{max-width:none;max-height:none}
 #stage.full #wrap{border-radius:0}
 #orig,#ov{position:absolute;inset:0;width:100%;height:100%}
-#ov{touch-action:pan-y}
+#ov{touch-action:none}
 #ov.grab{touch-action:none;cursor:crosshair}
 #bar{position:absolute;top:0;bottom:0;width:3px;background:#fff;transform:translateX(-1.5px);pointer-events:none;box-shadow:0 0 8px rgba(0,0,0,.25)}
 #bar::after{content:"‹ ›";position:absolute;top:50%;left:50%;width:40px;height:40px;margin:-20px;border-radius:50%;background:#fff;color:var(--mint);font:800 17px/40px Pretendard,sans-serif;text-align:center;letter-spacing:2px;box-shadow:0 6px 16px rgba(0,0,0,.2),0 0 0 4px rgba(95,224,176,.55)}
@@ -69,6 +69,26 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;max-width:1
 .pill{border:0;border-radius:999px;cursor:pointer;font-weight:700;min-height:48px;padding:0 26px;transition:transform .15s,box-shadow .15s}
 .pill:active{transform:scale(.96)}
 .pill.dark{background:var(--dark);color:#fff;box-shadow:0 10px 22px rgba(31,35,38,.25);min-width:230px;min-height:54px;font-size:17.5px}
+#wrap{transform-origin:50% 50%;will-change:transform}
+#zoombar{position:absolute;right:12px;bottom:12px;display:flex;align-items:center;gap:4px;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-radius:999px;padding:4px;box-shadow:0 8px 20px rgba(20,60,60,.18);z-index:3}
+#zoombar[hidden]{display:none}
+.zb{border:0;border-radius:999px;min-width:40px;height:40px;background:#fff;font:800 20px/1 Pretendard,sans-serif;color:var(--ink);cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.08)}
+.zb.wide{font-size:14px;padding:0 13px;background:linear-gradient(95deg,var(--mint),var(--sky));color:#fff}
+#zlv{min-width:44px;text-align:center;font-weight:800;font-size:14px;color:var(--mute)}
+.ripple{position:absolute;aspect-ratio:1;translate:-50% -50%;border-radius:50%;border:3px solid #fff;box-shadow:0 0 0 3px rgba(255,143,168,.75),0 0 18px rgba(255,143,168,.8);pointer-events:none;animation:rip .65s ease-out forwards}
+@keyframes rip{from{opacity:1;scale:.5}to{opacity:0;scale:1.5}}
+#toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top));translate:-50% -20px;opacity:0;background:linear-gradient(95deg,var(--mint),var(--sky));color:#fff;font-weight:800;padding:12px 20px;border-radius:999px;box-shadow:0 12px 30px rgba(47,190,170,.4);z-index:20;pointer-events:none;transition:opacity .25s,translate .25s;white-space:nowrap}
+#toast.show{opacity:1;translate:-50% 0}
+@media(max-width:860px){#stage{position:sticky;top:calc(6px + env(safe-area-inset-top));z-index:4;background:#f2fbf8;box-shadow:0 14px 30px rgba(40,120,110,.18)}#out{max-height:min(50vh,520px)}}
+.card.heal{display:grid;gap:6px;padding-top:12px}
+.healbtn{width:100%;min-height:52px;font-size:16.5px;background:linear-gradient(95deg,#ffe3ea,#efe9ff);color:#b0476a;box-shadow:none}
+.healbtn.on{background:linear-gradient(95deg,#ff8fa8,#a99cff);color:#fff;box-shadow:0 10px 22px rgba(255,143,168,.4);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 10px 30px rgba(169,156,255,.65)}}
+#save{position:relative;overflow:hidden}
+#save.shine{animation:shine 1.1s ease-out}
+#save.shine::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 20%,rgba(255,255,255,.85) 50%,transparent 80%);animation:sweep 1.1s ease-out}
+@keyframes shine{0%{background:var(--dark);transform:scale(1)}15%{transform:scale(1.12)}25%{background:#ff8fa8}45%{background:#ffc94d}65%{background:#2fcf8f}85%{background:#4cc3f0}100%{background:var(--dark);transform:scale(1)}}
+@keyframes sweep{from{translate:-100% 0}to{translate:100% 0}}
 </style>
 <main>
 <section id="stage" aria-label="사진">
@@ -78,6 +98,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;max-width:1
     <button class="pill dark" id="pick1">사진 고르기</button>
   </div>
   <div id="wrap"><canvas id="out"></canvas><canvas id="orig"></canvas><div id="bar"></div><span class="tag" id="tl">원본</span><span class="tag" id="tr">보정</span><canvas id="ov"></canvas></div>
+  <div id="zoombar" hidden><button class="zb" id="zout" aria-label="축소">−</button><span id="zlv">1x</span><button class="zb" id="zin" aria-label="확대">+</button><button class="zb wide" id="zfit">맞춤</button></div>
 </section>
 
 <style>
@@ -149,10 +170,10 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
       <div class="row" style="--c:#a99cff"><label for="spot"><span><i></i>잡티 지우기</span><output id="spot-v">80</output></label><input type="range" id="spot" min="0" max="100" value="80"></div>
       <div class="row" style="--c:#4cc3f0"><label for="bright"><span><i></i>피부만 밝게</span><output id="bright-v">0</output></label><input type="range" id="bright" min="0" max="100" value="0"></div>
     </div>
+    <div class="card heal"><button class="btn healbtn" id="heal">🫧 콕콕 잡티 지우기</button><div class="row" style="--c:#ff8fa8"><label for="hsize"><span><i></i>잡티 크기</span><output id="hsize-v">24</output></label><input type="range" id="hsize" min="8" max="60" value="24"></div></div>
     <div class="toggles">
       <label class="sw">보정되는 영역 보기<input type="checkbox" id="area"></label>
       <label class="sw">목·팔 피부도 보정<input type="checkbox" id="body" checked></label>
-      <label class="sw">실제 크기로 보기<input type="checkbox" id="full"></label>
     </div>
   </div>
 
@@ -205,12 +226,13 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
 #savebox img{max-width:100%;max-height:58vh;border-radius:20px;justify-self:center}
 </style>
 <div id="savebox" hidden><div>
-  <h3>예쁘게 완성됐어요 ✨</h3>
+  <h3>길게 눌러 저장해 주세요</h3>
   <img id="save-img" alt="보정된 사진">
-  <p class="hint" id="save-hint">사진을 길게 누르거나(폰) 오른쪽 클릭해서(컴퓨터) 저장할 수도 있어요.</p>
-  <div class="two"><button class="btn" id="save-close">닫기</button><button class="btn dark" id="save-go">저장하기</button></div>
+  <p class="hint">사진을 길게 누르고 '사진 앱에 저장'을 골라 주세요.</p>
+  <button class="btn" id="save-close">닫기</button>
 </div></div>
 
+<div id="toast" role="status"></div>
 <script>
 {
   const fill = e => { const a = +e.min, b = +e.max, p = (e.value - a) / (b - a) * 100, z = a < 0 ? (0 - a) / (b - a) * 100 : 0; e.style.setProperty('--a', Math.min(p, z) + '%'); e.style.setProperty('--b', Math.max(p, z) + '%'); };

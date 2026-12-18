@@ -111,31 +111,36 @@ async function segmentPerson(cv) {
 /* ---------- skin mask ---------- */
 function poly(ctx, pts, ids) { ctx.beginPath(); ids.forEach((k, i) => { const p = pts[k]; i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]); }); ctx.closePath(); }
 function analyzeShapes(faces) {
-  const n = W * H, mc = document.createElement('canvas'); mc.width = W; mc.height = H;
-  const ctx = mc.getContext('2d'), xc = document.createElement('canvas'); xc.width = W; xc.height = H;
-  const xx = xc.getContext('2d');
+  const n = W * H, mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c.getContext('2d'); };
+  const oc = mk(), cc = mk(), zc = mk();
   let fw = 0;
   for (const lm of faces) {
     const pts = lm.map(p => [p.x * W, p.y * H]);
     const w = Math.hypot(pts[234][0] - pts[454][0], pts[234][1] - pts[454][1]); fw = Math.max(fw, w);
-    ctx.fillStyle = '#fff'; poly(ctx, pts, OVAL); ctx.fill();
-    xx.fillStyle = '#fff'; xx.strokeStyle = '#fff'; xx.lineJoin = 'round'; xx.lineWidth = w * 0.045;
-    for (const p of PARTS) { poly(xx, pts, p); xx.fill(); xx.stroke(); }
+    oc.fillStyle = '#fff'; poly(oc, pts, OVAL); oc.fill();
+    for (const [c, ids, lw] of [[cc, [0, 1, 4], 0.012], [zc, [0, 1], 0.035], [zc, [2, 3], 0.06]]) {
+      c.fillStyle = c.strokeStyle = '#fff'; c.lineJoin = 'round'; c.lineWidth = w * lw;
+      for (const k of ids) { poly(c, pts, PARTS[k]); c.fill(); c.stroke(); }
+    }
   }
-  const fd = ctx.getImageData(0, 0, W, H).data, xd = xx.getImageData(0, 0, W, H).data;
-  const oval = new Float32Array(n), ex = new Float32Array(n);
-  for (let i = 0; i < n; i++) { oval[i] = fd[i * 4 + 3] / 255; ex[i] = xd[i * 4 + 3] / 255; }
-  return { oval, ex, fw };
+  const od = oc.getImageData(0, 0, W, H).data, cd = cc.getImageData(0, 0, W, H).data, zd = zc.getImageData(0, 0, W, H).data;
+  const oval = new Float32Array(n), core = new Float32Array(n), zone = new Float32Array(n);
+  for (let i = 0; i < n; i++) { oval[i] = od[i * 4 + 3] / 255; core[i] = cd[i * 4 + 3] / 255; zone[i] = zd[i * 4 + 3] / 255; }
+  return { oval, core, zone, fw };
 }
 function colorStats(R, G, B, sel) {
   let mb = 0.42, mr = 0.59, vb = 0.0016, vr = 0.0009, cv = -0.0003, ok = false, my = 0.5;
+  const hist = new Uint32Array(256); let hn = 0;
+  for (let i = 0; i < R.length; i += 2) if (sel(i)) { hist[Math.min(255, (0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i]) * 255 | 0)]++; hn++; }
+  let med = 0.5; for (let k = 0, c = 0; k < 256; k++) { c += hist[k]; if (c >= hn / 2) { med = k / 255; break; } }
+  const ylo = Math.max(0.12, med * 0.6);
   for (let pass = 0; pass < 2; pass++) {
     let s = 0, sb = 0, sr = 0, sbb = 0, srr = 0, sbr = 0, sy = 0;
     const det = vb * vr - cv * cv, ib = vr / det, ir = vb / det, ic = -cv / det;
     for (let i = 0; i < R.length; i += 2) {
       if (!sel(i)) continue;
       const r = R[i], g = G[i], b = B[i], y = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (y < 0.12 || y > 0.97) continue;
+      if (y < ylo || y > 0.97) continue;
       const cb = 0.5 - 0.168736 * r - 0.331264 * g + 0.5 * b, cr = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b;
       if (pass && ok) { const db = cb - mb, dr = cr - mr; if (ib * db * db + ir * dr * dr + 2 * ic * db * dr > 6) continue; }
       s++; sy += y; sb += cb; sr += cr; sbb += cb * cb; srr += cr * cr; sbr += cb * cr;
@@ -151,7 +156,7 @@ function skinProb(R, G, B, cs) {
   for (let i = 0; i < n; i++) {
     const r = R[i], g = G[i], b = B[i], y = 0.299 * r + 0.587 * g + 0.114 * b;
     if (y < 0.07) continue;
-    const ly = sm(cs.my * 0.42, cs.my * 0.68, y);
+    const ly = sm(cs.my * 0.34, cs.my * 0.6, y);
     if (ly <= 0) continue;
     const db = 0.5 - 0.168736 * r - 0.331264 * g + 0.5 * b - cs.mb, dr = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b - cs.mr;
     const d = ib * db * db + ir * dr * dr + 2 * ic * db * dr;
@@ -160,26 +165,35 @@ function skinProb(R, G, B, cs) {
   return p;
 }
 function buildMask() {
-  const { R, G, B } = cache, { oval, ex, fw: fw0 } = cache.shapes, person = cache.person, hasFace = cache.faces.length > 0;
+  const { R, G, B } = cache, { oval, core, zone, fw: fw0 } = cache.shapes, person = cache.person, hasFace = cache.faces.length > 0;
   const n = W * H, fw = fw0 || Math.min(W, H) * 0.3;
-  const cs = colorStats(R, G, B, hasFace ? (i => oval[i] > 0.99 && ex[i] < 0.01) : person ? (i => person[i] > 0.8) : (() => true));
-  let prob = skinProb(R, G, B, cs);
-  const probF = gauss(prob, Math.max(2, Math.round(fw / 28)));
-  prob = gauss(prob, Math.max(1, Math.round(fw / 160)));
+  const cs = colorStats(R, G, B, hasFace ? (i => oval[i] > 0.99 && zone[i] < 0.01 && core[i] < 0.01) : person ? (i => person[i] > 0.8) : (() => true));
+  const raw = skinProb(R, G, B, cs), fine = gauss(raw, 1);
+  const prob = gauss(raw, Math.max(1, Math.round(fw / 160)));
+  const rc = Math.max(2, Math.round(fw / 60));
+  let cl = new Float32Array(n);
+  for (let i = 0; i < n; i++) cl[i] = prob[i] > 0.35 ? 1 : 0;
+  cl = gauss(cl, rc); for (let i = 0; i < n; i++) cl[i] = cl[i] > 0.02 ? 1 : 0;
+  cl = gauss(cl, rc); for (let i = 0; i < n; i++) cl[i] = cl[i] > 0.98 ? 1 : 0;
+  cl = gauss(cl, Math.max(1, Math.round(fw / 160)));
   const ovB = gauss(oval, Math.max(2, Math.round(fw / 40)));
-  const exB = gauss(ex, Math.max(1, Math.round(fw / 90)));
+  const coreB = gauss(core, Math.max(1, Math.round(fw / 220)));
+  const zoneB = gauss(zone, Math.max(1, Math.round(fw / 100)));
   let pers = person;
   if (pers) pers = gauss(pers, Math.max(1, Math.round(fw / 120)));
-  const body = $('body').checked;
+  const body = $('body').checked, my = cs.my, Y = new Float32Array(n);
+  for (let i = 0; i < n; i++) Y[i] = 0.299 * R[i] + 0.587 * G[i] + 0.114 * B[i];
+  const Yl = gauss(Y, Math.max(3, Math.round(fw / 20)));
   const m = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    const pr = prob[i];
-    let face = ovB[i] * sm(0.05, 0.45, Math.max(pr, probF[i]));
+    const pr = prob[i], y = Y[i];
+    const gate = Math.max(pr, cl[i] * sm(0.25, 0.5, y / my), sm(1.05, 1.3, y / my) * sm(0.5, 0.9, ovB[i]));
+    const face = ovB[i] * sm(0.1, 0.5, gate);
     let bd = 0;
     if (pers) bd = body ? pr * sm(0.35, 0.75, pers[i]) : 0;
     else if (!hasFace) bd = body ? pr : 0;
-    if (!body && pers) bd = 0;
-    const e = Math.min(1, exB[i] * 1.7);
+    const hair = Math.max(1 - sm(0.15, 0.55, fine[i]), sm(0.04, 0.14, 1 - y / Math.max(Yl[i], 1e-3)));
+    const e = Math.max(coreB[i], zoneB[i] * hair);
     m[i] = Math.max(face, bd) * (1 - e);
   }
   mask = gauss(m, 1);

@@ -44,7 +44,7 @@ h1 small{display:block;font-size:12px;font-weight:500;color:var(--mute);letter-s
 
 <style>
 main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;max-width:1320px;margin:auto;padding:6px 18px 28px;align-items:start}
-@media(max-width:860px){main{grid-template-columns:minmax(0,1fr);gap:14px;padding:4px 12px 110px}}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr);gap:14px;padding:4px 12px 28px}}
 #stage{background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(236,250,246,.7));border:1px solid rgba(255,255,255,.9);border-radius:30px;min-height:min(60vh,660px);display:grid;place-items:center;overflow:hidden;position:relative;box-shadow:0 20px 50px rgba(40,120,110,.12),inset 0 1px 0 #fff;padding:14px}
 #stage.full{place-items:start;overflow:auto;max-height:80vh}
 #drop{text-align:center;padding:20px;display:grid;gap:14px;justify-items:center}
@@ -79,7 +79,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:18px;max-width:1
 @keyframes rip{from{opacity:1;scale:.5}to{opacity:0;scale:1.5}}
 #toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top));translate:-50% -20px;opacity:0;background:linear-gradient(95deg,var(--mint),var(--sky));color:#fff;font-weight:800;padding:12px 20px;border-radius:999px;box-shadow:0 12px 30px rgba(47,190,170,.4);z-index:20;pointer-events:none;transition:opacity .25s,translate .25s;white-space:nowrap}
 #toast.show{opacity:1;translate:-50% 0}
-@media(max-width:860px){#stage{position:sticky;top:calc(6px + env(safe-area-inset-top));z-index:4;background:#f2fbf8;box-shadow:0 14px 30px rgba(40,120,110,.18)}#out{max-height:min(50vh,520px)}}
+@media(max-width:860px){#stage:has(#drop[style*="none"]){position:sticky;top:calc(6px + env(safe-area-inset-top));z-index:4;background:#f2fbf8;box-shadow:0 14px 30px rgba(40,120,110,.18)}#out{max-height:min(50vh,520px)}}
 .card.heal{display:grid;gap:6px;padding-top:12px}
 .healbtn{width:100%;min-height:52px;font-size:16.5px;background:linear-gradient(95deg,#ffe3ea,#efe9ff);color:#b0476a;box-shadow:none}
 .healbtn.on{background:linear-gradient(95deg,#ff8fa8,#a99cff);color:#fff;box-shadow:0 10px 22px rgba(255,143,168,.4);animation:pulse 1.6s ease-in-out infinite}
@@ -153,7 +153,6 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
 .acts .btn.on{background:linear-gradient(140deg,#d6f8ea,#d7f1fd);color:#16785a}
 #save{background:var(--dark);color:#fff}
 #save:disabled{background:#c9d2d5}
-@media(max-width:860px){.acts{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:5;max-width:460px;margin:auto}}
 </style>
 <aside>
   <nav role="tablist">
